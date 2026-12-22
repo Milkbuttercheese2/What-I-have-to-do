@@ -399,3 +399,38 @@ test('flush(): 보내는 중인 사이드카가 있으면 끝나기를 기다렸
   assert.equal(maxInFlight, 1);
   env.onInvoke('save_settings', () => null);
 });
+
+/* 2026-12-22 성능·디버깅 점검: 저장이 날아가 있는 동안 **같은 업무**가 또 바뀌면(되살렸다가 바로 다시 완료, 완료했다가 바로 삭제)
+   그 표시까지 지워졌다 — 다음 저장이 그 업무를 빼고 보내므로, Rust 는 앞 저장이 '미완료'로 써 둔 행을 지우고 다시 넣지 않는다(업무가 DB 에서 사라짐). */
+function gatedSaves(){
+  const sent=[], gates=[];
+  env.onInvoke('save_all', a=>{ sent.push(JSON.parse(JSON.stringify(a))); return new Promise((ok, no)=>gates.push({ok:()=>ok({kind:'Saved', version:sent.length}), no:()=>no(new Error('잠김'))})); });
+  return {sent, gates};
+}
+test('저장이 날아가 있는 동안 되살린 업무를 다시 완료하면 다음 저장에 완료로 실린다', async () => {
+  const {toggleDone} = await import('../../src/state.js');
+  await env.resetS(); S.loaded = true; S.doneDirty.clear();
+  const {sent, gates} = gatedSaves();
+  const it = {id:1, memo:'a', done:true, doneAt:1};
+  toggleDone(it); const p = STORE.saveAll([it]);      // 되살림 → 저장 1 이 날아감
+  toggleDone(it); STORE.saveAll([it]);                // [실행 취소] — 저장 1 이 끝나기 전
+  gates.shift().ok(); await env.flush();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].items.map(x=>[x.id, x.done]), [[1, false]]);
+  assert.deepEqual(sent[1].items.map(x=>[x.id, x.done]), [[1, true]], '빠지면 DB 에서 사라진다');
+  gates.shift().ok(); await p;
+  assert.equal(S.doneDirty.size, 0, '다 저장했으면 표시도 비운다');
+});
+test('저장이 날아가 있는 동안 방금 완료한 업무를 지우면 다음 저장의 deletedDone 에 실린다', async () => {
+  const {toggleDone, markDoneRemoved} = await import('../../src/state.js');
+  await env.resetS(); S.loaded = true; S.doneDirty.clear();
+  const {sent, gates} = gatedSaves();
+  const it = {id:7, memo:'a', done:false};
+  toggleDone(it); const p = STORE.saveAll([it]);
+  markDoneRemoved(it); STORE.saveAll([]);
+  gates.shift().ok(); await env.flush();
+  assert.deepEqual(sent[1].deletedDone, [7], '빠지면 지운 업무가 다음 시작에 되살아난다');
+  gates.shift().ok(); await p;
+  assert.equal(S.doneDirty.size, 0);
+  env.onInvoke('save_all', () => ({kind:'Saved', version:1}));
+});

@@ -22,9 +22,9 @@ export function setupEnv({html} = {}){
   /* ---- Tauri IPC 가짜 ---- */
   const invokeCalls = [];                      // [{cmd, args}]
   const handlers = new Map();                  // cmd -> (args) => result|Promise|throw
-  const fakeInvoke = (cmd, args) => {
-    invokeCalls.push({cmd, args});
-    try { const h = handlers.get(cmd); return Promise.resolve(h ? h(args) : undefined); }
+  const fakeInvoke = (cmd, args, opts) => {
+    invokeCalls.push({cmd, args, opts});
+    try { const h = handlers.get(cmd); return Promise.resolve(h ? h(args, opts) : undefined); }
     catch (e) { return Promise.reject(e); }
   };
   /* ---- Tauri 이벤트/창 가짜 (capture-bridge.js·capture-win.js용) ---- */

@@ -22,6 +22,17 @@ export const DEFAULT_SETTINGS = {
 };
 export const DEFAULT_PRESETS = [];
 
+/* 완료 업무 변경 표시(S.doneDirty) — Set 에 '언제 적었나'(적을 때마다 늘어나는 번호)를 더한 것.
+   저장이 날아가 있는 동안 같은 업무가 또 바뀌면 Set 만으로는 새 표시인지 알 수 없어, 저장이 끝나며 새 표시까지 지웠다.
+   store.js 가 보낼 때의 번호와 견줘, 그 뒤 다시 적힌 것은 남긴다. */
+class DirtySet extends Set {
+  #at=new Map(); #n=0;
+  add(id){ this.#at.set(id, ++this.#n); return super.add(id); }
+  delete(id){ this.#at.delete(id); return super.delete(id); }
+  clear(){ this.#at.clear(); super.clear(); }
+  stamp(id){ return this.#at.get(id); }
+}
+
 export const S = {
   items: [],
   fields: JSON.parse(JSON.stringify(CORE_FIELDS)),
@@ -41,8 +52,8 @@ export const S = {
      저장에 실린다. 적히는 경우는 딱 둘 — **완료 체크/되살리기(toggleDone)** 와
      **완료 업무 삭제**. 그 밖의 경로는 완료 업무를 건드리지 않는다(양식은 읽기 전용,
      메모 합치기는 완료 업무를 거부, 주기 생성은 새 미완료 업무).
-     store.js 가 저장에 성공한 배치의 id 만 지운다(실패하면 남겨 재시도에 다시 실린다). */
-  doneDirty: new Set(),
+     store.js 가 저장에 성공한 배치의 id 만 지운다(실패하면 남겨 재시도에 다시 실리고, 보낸 뒤 다시 적힌 것도 남는다 — DirtySet). */
+  doneDirty: new DirtySet(),
   /* v3.3.7 번호표 — 이 화면이 어느 시점의 데이터를 보고 있는지.
      읽을 때(load_all) 받고, 저장할 때 그대로 돌려보내면 Rust 가 그 사이 다른
      저장이 있었는지 판정한다. 다르면 저장이 거절된다(낡은 화면이 최신 데이터를

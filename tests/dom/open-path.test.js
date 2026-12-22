@@ -76,3 +76,20 @@ test('그 밖의 실패는 예전처럼 던진다(묻지 않는다)', async () =
   env.onInvoke('open_file_path', () => { throw '없는 파일'; });
   await assert.rejects(openPath('C:\\a\\없음.pdf'), /없는 파일/);
 });
+
+/* 2026-12-22: 경로 검사가 뒤 스레드로 가면서, 느린 경로를 빠르게 두 번 누르면 두 번 열리거나 실패 알림이 줄 섰다 */
+test('같은 경로를 여는 중이면 새로 시작하지 않는다 — 끝나면(실패해도) 다시 열 수 있고, 다른 경로·폴더에서 보기는 따로', async () => {
+  const {revealPath} = await import('../../src/store.js');
+  await reset();
+  const gates = [], calls = [];
+  const h = cmd => a => { calls.push(cmd+' '+a.path); return new Promise((ok, no) => gates.push({ok, no})); };
+  env.onInvoke('open_file_path', h('열기')); env.onInvoke('reveal_file_path', h('보기'));
+  const p1 = openPath('C:\\a\\b.pdf'), p2 = openPath('c:/A/b.pdf');
+  assert.equal(await Promise.race([p2, env.flush().then(()=>'아직')]), false, '둘째는 아무 일도 하지 않는다');
+  const p3 = openPath('C:\\a\\c.pdf'), p4 = revealPath('C:\\a\\b.pdf');
+  assert.deepEqual(calls, ['열기 C:\\a\\b.pdf', '열기 C:\\a\\c.pdf', '보기 C:\\a\\b.pdf']);
+  gates[0].no('없는 파일'); gates[1].ok(); gates[2].ok();
+  await assert.rejects(p1, /없는 파일/); assert.equal(await p3, true); assert.equal(await p4, true);
+  const p5 = openPath('C:\\a\\b.pdf'); assert.equal(calls.length, 4, '끝난 뒤에는 다시 연다');
+  gates[3].ok(); assert.equal(await p5, true);
+});

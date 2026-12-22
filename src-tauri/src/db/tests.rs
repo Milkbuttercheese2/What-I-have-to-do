@@ -668,6 +668,7 @@ fn apply_pending_move_carries_db_backups_and_staged_import() {
     }
     // A staged import waiting at the old location must travel too.
     std::fs::write(super::pending_import_path(&old_db), b"staged").unwrap();
+    std::fs::write(crate::linkids::file_of(&old_base), b"{}").unwrap();
 
     super::apply_pending_move(&old_base, &new_base).unwrap();
 
@@ -680,6 +681,7 @@ fn apply_pending_move_carries_db_backups_and_staged_import() {
         "backups must be carried over"
     );
     assert!(super::pending_import_path(&new_db).exists(), "staged import must be carried over");
+    assert!(crate::linkids::file_of(&new_base).exists(), "링크 번호 기억도 함께 간다");
     assert!(old_db.exists(), "the old copy stays behind as a safety net (never deleted)");
 
     let _ = std::fs::remove_dir_all(&dir);

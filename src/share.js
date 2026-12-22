@@ -12,7 +12,7 @@
    그림은 늘 밝은 테마, 폭 고정(카드 480 + 바깥 여백 16), 125% 배율 × 화면 밀도 2배 = 2.5배로 찍는다.
    ========================================================================= */
 import {$, appAlert, showToast} from './dom-utils.js';
-import {invoke} from './store.js';
+import {saveBytes} from './store.js';
 import {openModal, closeModal} from './modals.js';
 import {logWarn} from './logs.js';
 import {shareModel, shareHtml, shareText, shareCss, shareFileName, SHARE_W} from './share-card.js';
@@ -144,9 +144,9 @@ async function copyTextNow(){
 async function saveFile(){
   let blob;
   try{ blob=await currentPng(); }catch(e){ await appAlert('그림을 만들지 못했습니다: '+(e&&e.message||e)); return; }
-  const bytes=Array.from(new Uint8Array(await blob.arrayBuffer()));
+  const bytes=new Uint8Array(await blob.arrayBuffer());
   try{
-    const saved=await invoke('save_binary_file', {suggestedName:shareFileName(now), data:bytes});
+    const saved=await saveBytes(shareFileName(now), bytes);
     if(saved) showToast('그림 파일을 저장했습니다');
   }catch(e){ await appAlert('그림 저장 실패: '+e); }
 }

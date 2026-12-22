@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod docs;
 mod docwatch;
+mod linkids;
 mod preview;
 
 use std::path::PathBuf;
@@ -497,6 +498,8 @@ pub fn run() {
             commands::set_ui_scale,
             commands::set_autostart,
             commands::client_log,
+            linkids::link_find_moved,
+            linkids::link_moves_done,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

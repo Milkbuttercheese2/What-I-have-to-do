@@ -6,7 +6,7 @@
    순수 로직(중복 판정·엑셀 매핑)은 phonebook-core.js 에 있다.
    ========================================================================= */
 import {S, newId} from './state.js';
-import {STORE, invoke} from './store.js';
+import {STORE, saveBytes} from './store.js';
 import {$, esc, escAttr, showToast, appAlert, appConfirm, needXlsx, setReady} from './dom-utils.js';
 import {fmtT} from './datetime.js';
 import {normEntry, entryKey, isComplete, entriesForTag, mapSheetRows, phoneDigits, relatedItems, relatedCounts, relKeyOf, absorbContacts, swapPersonIn} from './phonebook-core.js';
@@ -231,8 +231,8 @@ async function saveXlsxTemplate(){
     const ws=XLSX.utils.aoa_to_sheet([['관련소속','관련인','연락처','이메일']]);   // 화면 입력칸과 같은 이름
     ws['!cols']=[{wch:24},{wch:14},{wch:20},{wch:26}];
     const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'전화번호부');
-    const bytes=Array.from(new Uint8Array(XLSX.write(wb,{type:'array',bookType:'xlsx'})));
-    const saved=await invoke('save_binary_file',{suggestedName:'전화번호부_양식.xlsx', data:bytes});
+    const bytes=new Uint8Array(XLSX.write(wb,{type:'array',bookType:'xlsx'}));
+    const saved=await saveBytes('전화번호부_양식.xlsx', bytes);
     if(saved) showToast('제목 줄 아래에 채운 뒤 [엑셀 가져오기]로 넣으세요');
   }catch(e){ await appAlert('엑셀 양식 저장 실패: '+e); }
 }

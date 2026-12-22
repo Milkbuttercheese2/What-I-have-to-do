@@ -2,9 +2,10 @@
    백업/복원 (JSON·DB) + XLSX 내보내기 + 저장 위치 변경
    ========================================================================= */
 import {S, CORE_FIELDS, DEFAULT_SETTINGS, migrateItem, stripTemp, backupObj} from './state.js';
-import {STORE, invoke} from './store.js';
+import {STORE, invoke, saveBytes} from './store.js';
 import {$, showToast, appAlert, appConfirm, needXlsx} from './dom-utils.js';
 import {exportableItems, buildXlsx} from './xlsx-export.js';
+import {placeMode} from './placement.js';
 import {renderPresets} from './presets.js';
 import {applyAlarmOn} from './alarms.js';
 import {persist} from './render.js';
@@ -46,32 +47,60 @@ export function reconcileImported(){
     window.FIELDS=S.fields; STORE.saveFields(S.fields); }
 }
 
+/* 업무 목록 → .xlsx 바이트를 뒤 스레드(xlsx-worker.js)에서. 워커를 못 쓰거나 거기서 실패하면 null — 부르는 쪽이 예전처럼 화면 스레드에서 만든다 */
+/* 이만큼 아무 소식(단계 알림·결과·오류)이 없으면 멈춘 것으로 보고 끝낸 뒤 화면에서 만든다 — 없으면 [엑셀로 내보내기]가 다시는 눌리지 않는다.
+   근거(2026-12-22, Edge, 업무 1만 1천 건·6MB 를 5번): 소식이 없는 가장 긴 구간(꾸러미 짜기)이 가운데값 1.4초·가장 나쁨 1.8초, 전체 2.6초.
+   120초는 그 65배가 넘는다 — 훨씬 느린 PC 에서도 정상이면 걸리지 않아 두 번 만들지 않는다. 1만 건을 넘으면 건수만큼 늘린다. */
+const XLSX_SILENT_MS=120000;
+function buildInWorker(items, now){
+  if(typeof Worker!=='function') return Promise.resolve(null);
+  return new Promise(res=>{
+    let w=null, timer=null, over=false;
+    const end=v=>{ if(over) return; over=true; clearTimeout(timer); if(w) w.terminate(); res(v); };
+    const wait=()=>{ clearTimeout(timer); timer=setTimeout(()=>{ console.warn('엑셀 뒤 스레드가 답이 없음'); end(null); }, XLSX_SILENT_MS*Math.max(1, items.length/10000)); };
+    try{
+      w=new Worker('xlsx-worker.js');
+      w.onmessage=e=>{ if(over) return; if(e.data.step){ wait(); return; } if(e.data.error) console.warn('엑셀 뒤 스레드 실패', e.data.error); end(e.data.bytes||null); };
+      w.onerror=e=>{ console.warn('엑셀 뒤 스레드 실패', e.message); end(null); };
+      w.onmessageerror=()=>{ console.warn('엑셀 뒤 스레드의 답을 읽지 못함'); end(null); };
+      wait();
+      w.postMessage({items, now, mode:placeMode()});
+    }catch(e){ console.warn('엑셀 뒤 스레드 실패', e); end(null); }
+  });
+}
+let xlsxBusy=false;       // 만드는 동안 화면이 살아 있으므로 또 누를 수 있다 — 한 번에 하나만
 const XLSX_BUSY_AT=500;   // 엑셀로 내보내기: 이 건수부터 '만드는 중' 토스트를 먼저 띄운다
 export function initBackup(){
   /* 엑셀로 내보내기 — 2026-11-27 개편: 보기 좋은 업무 목록(구역별 묶음·기한 색·줄바꿈) + 연락처·파일 + 메모 전문 + 원자료.
      파일을 만드는 일은 순수 모듈 xlsx-export.js 가 한다(내보내는 범위와 원자료 시트의 열 순서·값은 예전과 같고, 열 이름 셋만
      v3.9.0 표준용어로 바뀌었다: 마감시각→기한, 세부진행→하위 업무 진행, 세부내역→하위 업무 내역 — tests/unit/xlsx-export.test.js).
      예전엔 32,767자를 넘는 메모가 하나라도 있으면 XLSX.write 가 던져 파일이 통째로 안 나왔다 — 이제 셀마다 자른다. */
-  $('xlsx').addEventListener('click', async ()=>{
+  const exportXlsx=async ()=>{
     const items=S.items, count=exportableItems(items).length;
     if(!count){await appAlert('내보낼 항목이 없습니다 (오늘 처리·진행 중·완료된 업무만 내보냅니다).');return;}
-    try{ await needXlsx(); }catch(e){ await appAlert('XLSX 저장 실패: '+e.message); return; }
     /* 업무가 많으면 만드는 데 시간이 든다(2,000건 약 0.4초, 느린 PC 는 몇 배) — 멈춘 것처럼 보이지 않게 먼저 알리고
-       한 번 그릴 틈을 준다. 적을 때는 금방 끝나 알릴 것이 없다. */
-    if(count>=XLSX_BUSY_AT){ showToast('엑셀 파일을 만드는 중입니다…'); await new Promise(r=>setTimeout(r,30)); }
-    let bytes;
-    try{ bytes=Array.from(buildXlsx(XLSX, items, {now:new Date()})); }
+       한 번 그릴 틈을 준다. 적을 때는 금방 끝나 알릴 것이 없다. 많을 때는 뒤 스레드에서 만들어 그동안에도 화면을 쓸 수 있다. */
+    const n=new Date(); let bytes=null;
+    if(count>=XLSX_BUSY_AT){
+      showToast('엑셀 파일을 만드는 중입니다…'); await new Promise(r=>setTimeout(r,30));
+      bytes=await buildInWorker(items, n);
+    }
+    if(!bytes) try{ await needXlsx(); bytes=buildXlsx(XLSX, items, {now:n}); }
     catch(e){ await appAlert('XLSX 저장 실패: '+(e&&e.message||e)); return; }
-    const n=new Date();
     const name=`뭐하려했더라_업무목록_${n.getFullYear()}${String(n.getMonth()+1).padStart(2,'0')}${String(n.getDate()).padStart(2,'0')}.xlsx`;
     // XLSX.writeFile()은 브라우저의 blob+<a download> 다운로드에 의존하는데,
     // Tauri 창은 그걸 받아줄 다운로드 관리자가 없어 조용히 아무 일도 안 일어난다
     // (JSON 백업도 같은 이유로 안 됐던 것과 동일한 원인) — 바이트를 직접 뽑아
-    // 네이티브 저장 대화상자로 넘긴다. (F14: 바이트는 Uint8Array 로 받아 Array.from — buildXlsx 가 Uint8Array 를 돌려준다)
+    // 네이티브 저장 대화상자로 넘긴다. (바이트는 Uint8Array 그대로 — store.js saveBytes)
     try{
-      const saved=await invoke('save_binary_file', {suggestedName:name, data:bytes});
+      const saved=await saveBytes(name, bytes);
       if(saved) showToast('XLSX 파일을 저장했습니다');
     }catch(e){ await appAlert('XLSX 저장 실패: '+e); }
+  };
+  $('xlsx').addEventListener('click', async ()=>{
+    if(xlsxBusy) return;
+    xlsxBusy=true;
+    try{ await exportXlsx(); }finally{ xlsxBusy=false; }
   });
 
   /* 저장 위치 변경 */

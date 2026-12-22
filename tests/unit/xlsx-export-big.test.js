@@ -23,6 +23,17 @@ const listHt = (bytes, r = 5) => Number(Array.from(checkPackage(bytes).sheets[0]
 function maxCellLen(wb){ let m = 0; for(const n of wb.SheetNames) for(const [k, c] of Object.entries(wb.Sheets[n])) if(k[0] !== '!' && typeof c.v === 'string') m = Math.max(m, c.v.length); return m; }
 const HANGUL = n => Array.from({length:n}, (_, i) => '가나다라마바사아자차카타파하'[i % 14]).join('');
 
+/* 2026-12-22: 브라우저 압축기로 만드는 길(buildXlsxStream — 뒤 스레드가 쓴다)은 압축만 다르고 안의 조각은 buildXlsx 와 한 글자도 다르지 않다 */
+test('buildXlsxStream: 꾸러미 규격을 지키고, 압축을 푼 조각이 buildXlsx 와 모두 같다', async () => {
+  const items=[base(1, '가상 업무 😀 & <표>\n'+HANGUL(33000)), base(2, '둘째', {done:true, doneAt:NOW.getTime()}), base(3, '셋째\n[구역]\n내용', {files:['C:\\가\\나.hwpx']})];
+  const a=build(items), b=await X.buildXlsxStream(XLSX, items, {now:NOW});
+  checkPackage(b);
+  const parts=u8 => { const z=XLSX.CFB.read(u8, {type:'array'}), o={};
+    z.FullPaths.forEach((p,i)=>{ const f=z.FileIndex[i]; if(f.type===2 && f.content && f.content.length && !p.endsWith('Sh33tJ5')) o[p.replace(/^Root Entry\//,'')]=Buffer.from(f.content).toString('utf8').replace(/<dcterms:\w+[^>]*>[^<]*</g,'<'); }); return o; };
+  assert.deepEqual(parts(b), parts(a));
+  assert.deepEqual(read(b).SheetNames, ['업무 목록','연락처·파일','메모 전문','원자료']);
+});
+
 /* 예전 내보내기(이번 개편 전 backup.js)의 쓰기 — 실패를 재현해 두어 테스트가 무엇을 막는지 분명히 한다 */
 function oldWrite(items){
   const rows = items.map(it => ({'구역':'', '메모':it.memo||''}));

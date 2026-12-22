@@ -16,7 +16,23 @@ export const { invoke } = window.__TAURI__.core;
 export const openPath = path => linkAct('open_file_path', path);
 /* 탐색기에서 보이기(📂) — 실행 형식 확인은 없고 공유 폴더 확인만 같다. `invoke('reveal_file_path')` 를 직접 부르지 말 것. */
 export const revealPath = path => linkAct('reveal_file_path', path);
+/* 바이트를 파일로 저장(저장 창을 띄운다 — 엑셀·공유 그림). 바이트는 요청 몸통에 그대로 싣고 이름은 머리글에 싣는다: 인자(JSON)로 넘기면
+   Tauri 가 바이트 하나하나를 숫자로 풀어 써서 2MB 에 0.4초, 17MB 에 3.7초 화면이 멈췄다. 저장했으면 true, 취소면 false. */
+export const saveBytes = (name, bytes) => invoke('save_binary_file', bytes, {headers:{'x-file-name':encodeURIComponent(name)}});
+
+/* 같은 경로를 여는 일이 아직 끝나지 않았으면(느린 공유 폴더 검사·확인 창) 새로 시작하지 않는다 — 빠르게 두 번 누르면 두 번 열리거나
+   실패 알림이 줄 섰다. 둘째 부름은 취소와 같이 false. */
+const linkBusy=new Set();
 async function linkAct(cmd, path){
+  const k=cmd+' '+String(path).replace(/\//g,'\\').toLowerCase();
+  if(linkBusy.has(k)) return false;
+  linkBusy.add(k);
+  try{ return await linkRun(cmd, path); }finally{ linkBusy.delete(k); }
+}
+/* 링크 자리에 파일이 없을 때 옮긴 자리를 찾아 주는 함수(linkfollow.js 가 건다 — 여기서 import 하면 순환). 새 경로 또는 null */
+let linkMissing=null;
+export function setLinkMissing(fn){ linkMissing=fn; }
+async function linkRun(cmd, path, followed){
   const a={path};
   for(;;){
     try{ await invoke(cmd, a); return true; }
@@ -31,6 +47,10 @@ async function linkAct(cmd, path){
         const host=String(path).replace(/\//g,'\\').replace(/^\\\\/,'').split('\\')[0];
         if(!await appConfirm(`공유 폴더(서버 '${host}')의 파일입니다.\n열면 Windows 가 그 서버에 내 로그인 정보를 보냅니다.\n\n아는 서버일 때만 [확인]을 누르세요(이번 실행 동안은 다시 묻지 않습니다).\n${path}`, '공유 폴더 열기')) return false;
         a.allowNet=true; continue;
+      }
+      if(linkMissing && !followed && s.startsWith('파일을 찾을 수 없습니다')){
+        const to=await linkMissing(path);
+        if(to) return linkRun(cmd, to, true);                    // 새 자리도 실행 파일·공유 폴더 확인을 처음부터 거친다
       }
       throw err;
     }
@@ -150,6 +170,7 @@ export const STORE = {
              Rust 가 구분할 수 없기 때문). 이렇게 하면 저장 비용이 누적 업무 수가 아니라
              '지금 다루는 업무 수'에만 비례한다. */
           const dirty=[...S.doneDirty];
+          const stamps=dirty.map(id=>S.doneDirty.stamp(id));
           const alive=new Set(data.map(it=>it.id));
           const send=data.filter(it=>!it.done || S.doneDirty.has(it.id));
           const deletedDone=dirty.filter(id=>!alive.has(id));
@@ -171,8 +192,10 @@ export const STORE = {
           if(res && typeof res.version==='number') S.dataVersion = res.version;
           /* 저장된 배치에 실렸던 것만 지운다 — 비행 중에 새로 생긴 표시는 남겨서
              다음 배치에 실린다. 실패하면(위 catch) 하나도 지우지 않으므로 재시도에
-             그대로 다시 실린다(`_pending` 을 되돌리는 규칙과 같은 성질). */
-          dirty.forEach(id=>S.doneDirty.delete(id));
+             그대로 다시 실린다(`_pending` 을 되돌리는 규칙과 같은 성질).
+             같은 id 라도 보낸 뒤 다시 적혔으면(번호가 다르다) 남긴다 — 지우면 되살렸다가 바로 다시 완료한 업무가
+             다음 저장에서 빠져 DB 에서 사라지고, 완료했다가 바로 지운 업무는 다음 시작에 되살아난다. */
+          dirty.forEach((id,k)=>{ if(S.doneDirty.stamp(id)===stamps[k]) S.doneDirty.delete(id); });
         }
         failStreak=0; dumped=false;
         clearTimeout(retryTimer); retryTimer=null;

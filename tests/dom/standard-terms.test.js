@@ -100,7 +100,7 @@ test('엑셀 내보내기 머리글: 기한 · 하위 업무 진행 · 하위 �
   const X = XLSX;
   env.window.XLSX = X; globalThis.XLSX = X;
   let saved = null;
-  env.onInvoke('save_binary_file', a => { saved = a; return true; });
+  env.onInvoke('save_binary_file', (data, o) => { saved = {data, suggestedName:decodeURIComponent(o.headers['x-file-name'])}; return true; });
   try{
     $('xlsx').click();
     await env.flush(8);

@@ -114,19 +114,35 @@ function ensureDialog(){
     </div>
   </div>`;
   document.body.appendChild(dlgEl);
-  const close=v=>{ dlgEl.classList.remove('on'); const r=dlgResolve; dlgResolve=null; if(r) r(v); };
+  const close=v=>{ if(!dlgResolve) return; dlgEl.classList.remove('on'); const r=dlgResolve; dlgResolve=null; if(r) r(v);
+    if(dlgWait.length) setTimeout(()=>dlgWait.shift()(), 0); };                // 다음 창은 이 클릭·키 입력이 끝난 뒤에
+  /* 줄에 있다가 뜬 창 — 앞 창을 닫은 손짓(더블클릭의 둘째 클릭, 누르고 있는 Enter)이 이 창의 답이 되지 않게 막는다 */
+  dlgEl.addEventListener('click',e=>{ if(dlgFresh){ e.preventDefault(); e.stopPropagation(); } }, true);
   dlgEl.querySelector('#dlg-ok').addEventListener('click',()=>close(true));
   dlgEl.querySelector('#dlg-cancel').addEventListener('click',()=>close(false));
   dlgEl.querySelector('#dlg-x').addEventListener('click',()=>close(false));     // 닫기(×) = 취소
   dlgEl.addEventListener('click',e=>{ if(e.target===dlgEl) close(false); });   // 배경 클릭 = 취소
   document.addEventListener('keydown',e=>{
     if(!dlgEl.classList.contains('on')) return;
+    if((dlgFresh || (dlgQueued && e.repeat)) && ['Enter','Escape',' '].includes(e.key)){ e.preventDefault(); e.stopPropagation(); return; }
     if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); close(false); }
     else if(e.key==='Enter'){ e.preventDefault(); e.stopPropagation(); close(true); }
   }, true);
   return dlgEl;
 }
+/* 한 번에 하나씩 — 떠 있는 창이 있으면 그 답을 받은 뒤에 띄운다. 예전엔 뒤에 온 것이 앞 창을 갈아 끼워 앞 창을 기다리던 쪽이 영영 답을
+   받지 못했다(예: 저장 거절 안내를 다른 알림이 덮으면 '최신 다시 읽기'가 실행되지 않았다). */
+const dlgWait=[];
+const DLG_FRESH_MS=300;                    // 줄에 있다가 뜬 창이 답을 받기 시작하는 때
+let dlgQueued=false, dlgFresh=false;       // 지금 창이 줄에 있다가 떴나 · 뜬 지 DLG_FRESH_MS 안인가
 function openDialog(msg, withCancel, title){
+  if(!dlgResolve && !dlgWait.length){ dlgQueued=false; return showDialog(msg, withCancel, title); }
+  return new Promise(res=>dlgWait.push(()=>{
+    dlgQueued=dlgFresh=true; setTimeout(()=>{ dlgFresh=false; }, DLG_FRESH_MS);
+    showDialog(msg, withCancel, title).then(res);
+  }));
+}
+function showDialog(msg, withCancel, title){
   const el=ensureDialog();
   el.querySelector('#dlg-title').textContent=title||(withCancel?'확인':'알림');
   /* 줄바꿈을 살려 보여준다(기존 문구들이 \n 으로 문단을 나눈다) */

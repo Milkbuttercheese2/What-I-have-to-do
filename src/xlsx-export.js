@@ -406,8 +406,8 @@ export function patchSheetXml(xml, sh, first){
   return xml;
 }
 
-/* 업무 목록 → .xlsx 바이트. XLSX 는 SheetJS 전역(앱은 needXlsx() 뒤 window.XLSX, 시험은 require) */
-export function buildXlsx(XLSX, items, opts={}){
+/* 업무 목록 → 꾸러미(SheetJS CFB 그릇, 꾸밈까지 넣은 것). 압축은 부르는 쪽이 한다 */
+function buildPackage(XLSX, items, opts){
   const {sheets}=buildSheets(items, opts);
   const wb=XLSX.utils.book_new();
   for(const sh of sheets){
@@ -422,7 +422,9 @@ export function buildXlsx(XLSX, items, opts={}){
   }
   /* 인쇄 제목: 업무 목록의 머리글 줄을 쪽마다 되풀이 */
   wb.Workbook={Names:[{Name:'_xlnm.Print_Titles', Sheet:0, Ref:`'${SHEET_NAMES.list}'!$3:$3`}]};
-  const raw=new Uint8Array(XLSX.write(wb, {type:'array', bookType:'xlsx'}));
+  /* type 은 'buffer' — 'array' 는 SheetJS 가 바이트를 글자열로 바꿨다가 되돌려, 큰 자료에서 시간과 메모리를 두 번 쓴다(바이트는 같다).
+     브라우저에서는 Uint8Array, 시험(Node)에서는 Buffer 를 돌려주므로 한 번 감싼다(0바이트 파일이 되던 F14 와 다른 길) */
+  const raw=new Uint8Array(XLSX.write(wb, {type:'buffer', bookType:'xlsx'}));
   const z=XLSX.CFB.read(raw, {type:'array'});
   const put=(path, text)=>{ const f=XLSX.CFB.find(z, path); if(!f) throw new Error(path+' 가 없습니다'); const b=enc(text); f.content=b; f.size=b.length; };
   put('/xl/styles.xml', stylesXml());
@@ -433,5 +435,47 @@ export function buildXlsx(XLSX, items, opts={}){
   });
   /* SheetJS 의 CFB 그릇에 들어 있는 표지 항목(Sh33tJ5)은 꾸러미에 남기지 않는다 */
   z.FullPaths.filter(p=>/Sh33tJ5$/.test(p)).forEach(p=>XLSX.CFB.utils.cfb_del(z, p.replace(/^Root Entry/,'')));
-  return new Uint8Array(XLSX.CFB.write(z, {fileType:'zip', type:'array', compression:true}));
+  return z;
+}
+/* 업무 목록 → .xlsx 바이트. XLSX 는 SheetJS 전역(앱은 needXlsx() 뒤 window.XLSX, 시험은 require) */
+export function buildXlsx(XLSX, items, opts={}){
+  return new Uint8Array(XLSX.CFB.write(buildPackage(XLSX, items, opts), {fileType:'zip', type:'array', compression:true}));
+}
+/* 같은 파일을 브라우저의 압축기(CompressionStream)로 — SheetJS 의 자바스크립트 압축보다 빠르고 파일이 훨씬 작다. 압축을 푼 내용은 buildXlsx 와
+   같다(시험이 지킨다). 압축기가 없는 웹뷰면 buildXlsx 로. opts.onStep 은 단계가 하나 끝날 때마다 불린다(뒤 스레드가 살아 있다는 알림). */
+export async function buildXlsxStream(XLSX, items, opts={}){
+  if(typeof CompressionStream!=='function') return buildXlsx(XLSX, items, opts);
+  const z=buildPackage(XLSX, items, opts), files=[], step=opts.onStep||(()=>{});
+  step();
+  z.FullPaths.forEach((p,i)=>{ const f=z.FileIndex[i];
+    if(f && f.type===2 && f.content && f.content.length) files.push({name:p.replace(/^Root Entry\//,''), data:f.content instanceof Uint8Array ? f.content : new Uint8Array(f.content)}); });
+  return zipFiles(files, step);
+}
+
+/* ---- zip 쓰기(압축은 브라우저) ---- */
+let crcT=null;
+function crc32(b){
+  if(!crcT){ crcT=new Int32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=c&1 ? (c>>>1)^0xEDB88320 : c>>>1; crcT[n]=c; } }
+  let c=-1; for(let i=0;i<b.length;i++) c=crcT[(c^b[i])&255]^(c>>>8);
+  return (c^-1)>>>0;
+}
+const ZIP_DATE=0x21;                       // 1980-01-01 — 파일 안 조각의 날짜는 쓰는 곳이 없다
+async function zipFiles(files, step){
+  const out=[], dir=[]; let at=0, dirLen=0;
+  for(const {name, data} of files){
+    const nm=enc(name), crc=crc32(data);
+    const body=new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    const put=(v, o)=>{                    // 두 머리글에 똑같이 들어가는 26바이트
+      v.setUint16(o,20,true); v.setUint16(o+2,0,true); v.setUint16(o+4,8,true); v.setUint16(o+6,0,true); v.setUint16(o+8,ZIP_DATE,true);
+      v.setUint32(o+10,crc,true); v.setUint32(o+14,body.length,true); v.setUint32(o+18,data.length,true); v.setUint16(o+22,nm.length,true); v.setUint16(o+24,0,true);
+    };
+    const h=new Uint8Array(30+nm.length), hv=new DataView(h.buffer); hv.setUint32(0,0x04034b50,true); put(hv,4); h.set(nm,30);
+    const d=new Uint8Array(46+nm.length), dv=new DataView(d.buffer); dv.setUint32(0,0x02014b50,true); dv.setUint16(4,20,true); put(dv,6); dv.setUint32(42,at,true); d.set(nm,46);
+    step(); out.push(h, body); dir.push(d); at+=h.length+body.length; dirLen+=d.length;
+  }
+  const e=new Uint8Array(22), ev=new DataView(e.buffer);
+  ev.setUint32(0,0x06054b50,true); ev.setUint16(8,files.length,true); ev.setUint16(10,files.length,true); ev.setUint32(12,dirLen,true); ev.setUint32(16,at,true);
+  const all=new Uint8Array(at+dirLen+22); let o=0;
+  for(const b of [...out, ...dir, e]){ all.set(b,o); o+=b.length; }
+  return all;
 }

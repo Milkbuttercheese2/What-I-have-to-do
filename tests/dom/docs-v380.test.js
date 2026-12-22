@@ -213,6 +213,19 @@ test('v3.8.7 한글은 rhwp 로 쪽 모양 그대로 — 쪽마다 <img>(SVG 는
   }
 });
 
+test('한글 첫 쪽 자리 = 그 쪽의 크기(viewBox) — 가로 문서가 A4 세로 자리로 잡히지 않는다', async () => {
+  const {renderHwp}=await import('../../src/docs-view.js');
+  const box=doc.createElement('div'); box.className='dv-content'; doc.body.appendChild(box);
+  const W=env.window.URL, keep=[W.createObjectURL, W.revokeObjectURL, globalThis.URL.createObjectURL, globalThis.URL.revokeObjectURL];
+  W.createObjectURL=globalThis.URL.createObjectURL=()=>'blob:x'; W.revokeObjectURL=globalThis.URL.revokeObjectURL=()=>{};
+  class HwpDocument{ pageCount(){ return 1; } renderPageSvg(){ return '<svg xmlns="http://www.w3.org/2000/svg" width="1123" height="794" viewBox="0 0 1123 794"></svg>'; } free(){} }
+  try{
+    const done=await renderHwp(box, new Uint8Array(1), {HwpDocument});
+    assert.equal(box.querySelector('.dv-hwp-pg').style.width, '1123px');
+    done();
+  } finally { [W.createObjectURL, W.revokeObjectURL, globalThis.URL.createObjectURL, globalThis.URL.revokeObjectURL]=keep; box.remove(); }
+});
+
 test('탐색기 미리 보기: 처리기가 있으면 자리(물리 px)를 넘겨 띄우고, 다른 파일로 가면 앞 창을 닫는다', async () => {
   await env.resetS(); S.loaded = true;
   S.settings.docRoots=['H:\\오피스'];

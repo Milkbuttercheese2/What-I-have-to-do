@@ -533,7 +533,7 @@ export async function renderHwp(box, bytes, rhwp){
     };
     const fit=()=>fitPages(list.children);
     const svg0=doc.renderPageSvg(0);                   // 첫 쪽 — 여기서 실패하면 예외(글자·표 보기로)
-    const vb=String((/viewBox="([^"]*)"/.exec(svg0)||[])[1]||'').split(/[s,]+/).map(Number);
+    const vb=String((/viewBox="([^"]*)"/.exec(svg0)||[])[1]||'').split(/[\s,]+/).map(Number);
     const size0=vb.length===4 && vb[2]>0 && vb[3]>0 ? [vb[2], vb[3]] : [794, 1123];
     const sizeOf=i=>{
       if(i===0) return size0;
