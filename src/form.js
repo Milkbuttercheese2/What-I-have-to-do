@@ -187,6 +187,8 @@ export function mergeDrafts(t, s, merge){
 }
 /* 지금 열린 양식의 링크 칸 경로를 바꾼다(문서 탭이 파일·폴더를 옮겼을 때 — 옆 칸 양식이 열려 있을 수 있다). map(path) 가 새 경로 또는 그대로.
    양식이 저장본과 같았으면(고친 것 없음) 기준선도 새 경로로 옮겨, 바꾼 것 없는 양식이 '고친 양식'이 되지 않게 한다. */
+/* 지금 열린 양식의 임자 — 업무 번호 글자, 새 업무면 'new', 닫혀 있으면 null */
+export const formOwner = () => !$('formPanel').classList.contains('on') ? null : editingId ? String(editingId) : 'new';
 export function mapFormFiles(map){
   if(!$('formPanel').classList.contains('on')) return 0;
   let clean=false; try{ clean = baseline!=null && JSON.stringify(collectForm())===baseline; }catch{}
@@ -465,6 +467,24 @@ function addFormSubRow(title,mid,focusIt,sub){
    활성화(체크 on)=이름을 클릭하면 파일 열림(수정 잠금), 비활성화(off)=경로 직접 수정.
    경로 값은 항상 숨은 .ffile-path 인풋에 담겨 collectForm이 그대로 읽는다. */
 function fileName(p){ p=String(p||'').trim(); return (p.split(/[\\/]/).filter(Boolean).pop()||p); }
+/* 파일·폴더 고르기 메뉴(＋ 추가 · 각 줄의 [찾기]) — 한 번에 하나만 열린다 */
+function closeLinkMenus(){ document.querySelectorAll('.linkmenu').forEach(m=>{ m.style.display='none'; }); }
+const openLinkMenuEl=()=>[...document.querySelectorAll('.linkmenu')].find(m=>m.style.display!=='none');
+function toggleLinkMenu(menu){
+  const on=menu.style.display==='none';
+  closeLinkMenus(); if(!on) return;
+  menu.classList.remove('up'); menu.style.display='block';
+  /* 맨 아래 줄 — 양식 바닥의 단추 줄이나 창 끝에 가리면 위로 연다 */
+  const acts=document.querySelector('#formPanel .fm-actions'), end=Math.min(window.innerHeight, acts ? acts.getBoundingClientRect().top : Infinity);
+  menu.classList.toggle('up', menu.getBoundingClientRect().bottom>end);
+  const b=menu.querySelector('button'); if(b) b.focus({preventScroll:true});
+}
+/* 네이티브 선택창(파일용·폴더용이 따로다). start = 지금 경로 — 그 폴더에서 열린다. 취소·실패면 null */
+async function pickPath(cmd, start){
+  closeLinkMenus();
+  try{ return await invoke(cmd, start ? {start} : undefined) || null; }
+  catch(e){ await appAlert('선택 실패: '+e); return null; }
+}
 function addFormFileRow(path, active){
   active = active!==false;                       // 기본 활성화(링크 모드)
   const row=document.createElement('div'); row.className='ffile-row';
@@ -472,11 +492,12 @@ function addFormFileRow(path, active){
     <button type="button" class="ffile-toggle chk ${active?'on':''}" title="활성화: 이름 클릭 시 파일 열기 · 비활성화: 경로 수정/찾기"></button>
     <span class="ffile-link" title="열기" style="${active?'':'display:none'}">${esc(fileName(path)||'(경로 없음)')}</span>
     <input type="text" class="ffile-path" maxlength="1000" placeholder="파일 경로 (직접 붙여넣기 가능)" value="${escAttr(path||'')}" style="${active?'display:none':''}">
-    <button type="button" class="ffile-browse" title="파일 찾기" style="${active?'display:none':''}">찾기</button>
+    <span class="linkmenu-wrap" style="${active?'display:none':''}"><button type="button" class="ffile-browse" title="파일·폴더 찾아보기" aria-haspopup="true">찾기</button>
+      <div class="linkmenu" style="display:none"><button type="button" class="lm-item" data-pick="pick_file_path">파일 선택…</button><button type="button" class="lm-item" data-pick="pick_folder_path">폴더 선택…</button></div></span>
     <button type="button" class="ffile-doc" title="문서 탭에서 보기" style="display:none">문서</button>
     <button class="rm" title="삭제">×</button>`;
   const toggle=row.querySelector('.ffile-toggle'), link=row.querySelector('.ffile-link'),
-        input=row.querySelector('.ffile-path'), browse=row.querySelector('.ffile-browse'), docBtn=row.querySelector('.ffile-doc');
+        input=row.querySelector('.ffile-path'), browse=row.querySelector('.linkmenu-wrap'), menu=row.querySelector('.linkmenu'), docBtn=row.querySelector('.ffile-doc');
   /* v3.8.1 [문서] — 링크가 문서 탭의 폴더 안(그 폴더·하위 폴더·파일)이면 문서 탭으로 바로 간다 */
   const syncDoc=on=>{ docBtn.style.display = on && docTarget(input.value.trim()) ? '' : 'none'; };
   const setMode=on=>{ link.style.display=on?'':'none'; input.style.display=on?'none':''; browse.style.display=on?'none':''; syncDoc(on); };
@@ -488,9 +509,13 @@ function addFormFileRow(path, active){
   });
   link.addEventListener('click',async ()=>{ const p=input.value.trim();
     if(p) openPath(p).catch(err=>appAlert('파일을 열 수 없습니다:\n'+p+'\n\n'+err)); });
-  browse.addEventListener('click',async()=>{     // 비활성화 모드에서 이 행의 경로를 새로 선택
-    let p=null; try{ p=await invoke('pick_file_path'); }catch(e){ await appAlert('파일 선택 실패: '+e); return; }
-    if(p) input.value=p;
+  row.querySelector('.ffile-browse').addEventListener('click',()=>toggleLinkMenu(menu));
+  menu.addEventListener('click',async e=>{         // 고른 파일·폴더가 이 행의 경로가 된다
+    const b=e.target.closest('[data-pick]'); if(!b) return;
+    const p=await pickPath(b.dataset.pick, input.value.trim());
+    if(!p) return;
+    input.value=p; link.textContent=fileName(p); link.title='열기: '+p; syncDoc(toggle.classList.contains('on'));
+    scheduleDraft();                                // 값을 코드로 바꾸면 input 이벤트가 없어 임시저장이 돌지 않는다
   });
   docBtn.addEventListener('click',async()=>{ const p=input.value.trim(); if(!p) return; await closeForm(); showDoc(p); });
   syncDoc(active);
@@ -573,16 +598,14 @@ export function initForm(){
      메뉴(파일/폴더)가 열린다. 항목 선택이라는 메소드는 동일하고 층위만 나뉜다.
      네이티브 선택창이 파일용·폴더용으로 분리돼 있어 대화상자 자체는 못 합친다.
      행 구조·열기는 종류와 무관하게 동일(open_file_path — 폴더면 탐색기). */
-  const linkMenu=on=>{ $('fm-linkmenu').style.display=on?'block':'none'; };
-  $('fm-linkadd').addEventListener('click',e=>{ e.stopPropagation(); linkMenu($('fm-linkmenu').style.display==='none'); });
-  document.addEventListener('click',async e=>{ if(!e.target.closest('.linkmenu-wrap')) linkMenu(false); });   // 바깥 클릭 닫기
-  const pickLink=async cmd=>{
-    linkMenu(false);
-    let p=null;
-    try{ p=await invoke(cmd); }
-    catch(e){ await appAlert('선택 실패: '+e); return; }
-    if(p) addFormFileRow(p);
-  };
+  $('fm-linkadd').addEventListener('click',()=>toggleLinkMenu($('fm-linkmenu')));
+  document.addEventListener('click',e=>{ if(!e.target.closest('.linkmenu-wrap')) closeLinkMenus(); });   // 바깥 클릭 닫기
+  document.addEventListener('focusin',e=>{ const m=openLinkMenuEl(); if(m && !m.parentElement.contains(e.target)) closeLinkMenus(); });   // Tab 으로 나감
+  document.addEventListener('keydown',e=>{            // ESC 는 메뉴만 닫는다(양식을 닫는 main.js 보다 먼저)
+    const m=e.key==='Escape' && openLinkMenuEl(); if(!m) return;
+    e.preventDefault(); e.stopPropagation(); closeLinkMenus(); m.parentElement.querySelector('button').focus();
+  }, true);
+  const pickLink=async cmd=>{ const p=await pickPath(cmd); if(p){ addFormFileRow(p); scheduleDraft(); } };
   $('fm-pickfile').addEventListener('click',()=>pickLink('pick_file_path'));
   $('fm-pickfolder').addEventListener('click',()=>pickLink('pick_folder_path'));
   $('blankForm').addEventListener('click',()=>openForm({}));          // v3.7.0 [입력] = 빈 양식

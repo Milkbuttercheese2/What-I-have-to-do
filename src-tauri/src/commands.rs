@@ -738,14 +738,49 @@ pub async fn save_text_file(app: AppHandle, suggested_name: String, content: Str
 }
 
 /// Same as `save_text_file` but for binary output (XLSX).
+/// 바이트는 요청 몸통에 그대로 온다(store.js `saveBytes`) — 인자(JSON 숫자 배열)로 받으면 화면이 바이트마다 글자로 풀어 쓰느라 멈췄다.
 #[tauri::command]
-pub async fn save_binary_file(app: AppHandle, suggested_name: String, data: Vec<u8>) -> Result<bool, String> {
+pub async fn save_binary_file(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    let (suggested_name, data) = binary_request(request.body(), request.headers())?;
     let Some(path) = app.dialog().file().set_file_name(&suggested_name).blocking_save_file() else {
         return Ok(false);
     };
     let path = path.into_path().map_err(to_err)?;
     std::fs::write(path, data).map_err(to_err)?;
     Ok(true)
+}
+
+/// `save_binary_file` 요청 → (제안할 파일 이름, 바이트). 이름은 `x-file-name` 머리글(퍼센트 인코딩).
+/// 웹뷰가 전용 주소 IPC 를 막으면 Tauri 가 postMessage 로 바꿔 보내는데, 그때는 몸통이 JSON 숫자 배열로 온다 — 둘 다 받는다.
+fn binary_request(body: &tauri::ipc::InvokeBody, headers: &tauri::http::HeaderMap) -> Result<(String, Vec<u8>), String> {
+    let name = headers
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(crate::docs::percent_decode)
+        .ok_or("파일 이름이 없습니다")?;
+    let data = match body {
+        tauri::ipc::InvokeBody::Raw(b) => b.clone(),
+        tauri::ipc::InvokeBody::Json(v) => serde_json::from_value(v.clone()).map_err(to_err)?,
+    };
+    Ok((name, data))
+}
+
+#[cfg(test)]
+mod binary_request_tests {
+    use super::binary_request;
+    use tauri::http::HeaderMap;
+    use tauri::ipc::InvokeBody;
+
+    #[test]
+    fn raw_body_and_postmessage_fallback_give_the_same_file() {
+        let mut h = HeaderMap::new();
+        h.insert("x-file-name", "%EA%B0%80%20a.xlsx".parse().unwrap());
+        let want = ("가 a.xlsx".to_string(), vec![0u8, 80, 255]);
+        assert_eq!(binary_request(&InvokeBody::Raw(vec![0, 80, 255]), &h).unwrap(), want);
+        assert_eq!(binary_request(&InvokeBody::Json(serde_json::json!([0, 80, 255])), &h).unwrap(), want);
+        assert!(binary_request(&InvokeBody::Json(serde_json::json!({"a": 1})), &h).is_err());
+        assert!(binary_request(&InvokeBody::Raw(vec![1]), &HeaderMap::new()).is_err());
+    }
 }
 
 /// What `import_backup_file` picked and did.
@@ -1070,11 +1105,20 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
 
 /* ===== v3.0.0 파일 링크 ===== */
 
+/// 선택창 — `start`(고치는 링크의 지금 경로)가 있으면 그 폴더에서 연다. 공유 폴더는 허락 전에 건드리지 않으므로 평소 자리에서.
+fn dialog_at(app: &AppHandle, start: Option<String>) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    let d = app.dialog().file();
+    match start.and_then(|s| crate::linkids::start_dir(&s)) {
+        Some(dir) => d.set_directory(dir),
+        None => d,
+    }
+}
+
 /// 파일 링크용 네이티브 파일 선택창 — 선택한 파일의 절대경로만 돌려준다
 /// (복사·이동 없음: 링크는 경로 문자열일 뿐이다).
 #[tauri::command]
-pub async fn pick_file_path(app: AppHandle) -> Result<Option<String>, String> {
-    let Some(picked) = app.dialog().file().blocking_pick_file() else {
+pub async fn pick_file_path(app: AppHandle, start: Option<String>) -> Result<Option<String>, String> {
+    let Some(picked) = dialog_at(&app, start).blocking_pick_file() else {
         return Ok(None);
     };
     Ok(Some(picked.into_path().map_err(to_err)?.to_string_lossy().into_owned()))
@@ -1083,8 +1127,8 @@ pub async fn pick_file_path(app: AppHandle) -> Result<Option<String>, String> {
 /// 폴더 링크용 네이티브 폴더 선택창 (v2.10.0) — pick_file_path 의 폴더판.
 /// 열기는 open_file_path 를 그대로 쓴다(opener 는 폴더를 탐색기로 연다).
 #[tauri::command]
-pub async fn pick_folder_path(app: AppHandle) -> Result<Option<String>, String> {
-    let Some(picked) = app.dialog().file().blocking_pick_folder() else {
+pub async fn pick_folder_path(app: AppHandle, start: Option<String>) -> Result<Option<String>, String> {
+    let Some(picked) = dialog_at(&app, start).blocking_pick_folder() else {
         return Ok(None);
     };
     Ok(Some(picked.into_path().map_err(to_err)?.to_string_lossy().into_owned()))
@@ -1190,17 +1234,49 @@ pub fn check_link(path: &str, allow_exec: bool, allow_net: bool, exec: bool, tru
     Ok(())
 }
 
+/// 링크 검사(`check_link`)는 뒤 스레드에서, 여는 일은 메인 스레드에서 한다.
+/// 검사는 디스크를 만진다 — 꺼진 서버·끊긴 공유 폴더면 Windows 가 몇 초씩 기다리는데, 예전엔 그동안 앱 전체가 멈췄다.
+/// 여는 일(ShellExecute·탐색기)은 메인 스레드의 COM 상태에 기대므로 예전 자리에 둔다(검사를 지난 경로라 바로 끝난다).
+async fn check_then_on_main(
+    app: AppHandle,
+    path: String,
+    check: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
+    act: impl FnOnce(&AppHandle, &str) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        check(&path)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(act(&h, &path));
+        })
+        .map_err(to_err)?;
+        rx.recv().map_err(to_err)?
+    })
+    .await
+    .map_err(to_err)?
+}
+
 /// 카드의 파일 링크 클릭 → 기본 연결 프로그램으로 파일 열기.
 /// v3.8.24: 실행 형식(EXEC_EXTS)은 `allow_exec: true` 가 아니면 열지 않고 `EXEC_BLOCKED` 를 돌려준다 —
 /// 화면이 사용자에게 한 번 묻고 '열기'를 고르면 그때 다시 부른다. 폴더는 이름과 무관하게 그대로 연다.
 /// v3.8.25: 생김새(`link_shape`)·공유 폴더(`NET_BLOCKED`)·있는지·정규화한 이름까지 본다 — `check_link`.
 #[tauri::command]
-pub fn open_file_path(app: AppHandle, path: String, allow_exec: Option<bool>, allow_net: Option<bool>) -> Result<(), String> {
+pub async fn open_file_path(app: AppHandle, path: String, allow_exec: Option<bool>, allow_net: Option<bool>) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let allow_net = allow_net == Some(true);
-    check_link(&path, allow_exec == Some(true), allow_net, true, net_trusted)?;
-    remember_net(&path, allow_net);
-    app.opener().open_path(&path, None::<String>).map_err(to_err)
+    let allow_exec = allow_exec == Some(true);
+    check_then_on_main(
+        app,
+        path,
+        move |p| {
+            check_link(p, allow_exec, allow_net, true, net_trusted)?;
+            remember_net(p, allow_net);
+            Ok(())
+        },
+        |app, p| app.opener().open_path(p, None::<String>).map_err(to_err),
+    )
+    .await
 }
 /// 사용자가 이 서버를 허락했으면 이번 실행 동안 다시 묻지 않는다
 fn remember_net(path: &str, allow_net: bool) {
@@ -1311,6 +1387,17 @@ mod exec_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// 재기(평소엔 건너뜀): 없는 서버의 링크를 검사하는 데 걸리는 시간 — 예전엔 이만큼 화면이 멈췄다. `-- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn perf_check_link_dead_server() {
+        for k in 0..5 {
+            let t = std::time::Instant::now();
+            let _ = check_link(&format!(r"\\wmhh-no-such-host-{k}\share\a.pdf"), true, true, true, NO);
+            eprintln!("check_link(없는 서버) {:.0}ms", t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
     #[test]
     fn check_link_unc_asks_before_touching_disk() {
         // 없는 서버라도 '찾을 수 없음'이 아니라 먼저 NET_BLOCKED — 디스크(=서버)를 만지기 전에 묻는다는 뜻
@@ -1324,11 +1411,19 @@ mod exec_tests {
 /// 파일 링크의 📂 버튼 → 탐색기에서 해당 파일이 선택된 폴더 열기.
 /// v3.8.25: 여는 길과 같은 생김새·공유 폴더 검사(실행 형식 검사는 없음 — 보이기만 하므로).
 #[tauri::command]
-pub fn reveal_file_path(app: AppHandle, path: String, allow_net: Option<bool>) -> Result<(), String> {
+pub async fn reveal_file_path(app: AppHandle, path: String, allow_net: Option<bool>) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let allow_net = allow_net == Some(true);
-    check_link(&path, false, allow_net, false, net_trusted)?;
-    remember_net(&path, allow_net);
-    app.opener().reveal_item_in_dir(&path).map_err(to_err)
+    check_then_on_main(
+        app,
+        path,
+        move |p| {
+            check_link(p, false, allow_net, false, net_trusted)?;
+            remember_net(p, allow_net);
+            Ok(())
+        },
+        |app, p| app.opener().reveal_item_in_dir(p).map_err(to_err),
+    )
+    .await
 }
 

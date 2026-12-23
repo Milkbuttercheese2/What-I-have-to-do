@@ -65,6 +65,8 @@
     "allow-resize-capture",
     "allow-set-capture-form-mode",
     "allow-set-ui-scale",
-    "allow-set-autostart"
+    "allow-set-autostart",
+    "allow-link-find-moved",
+    "allow-link-moves-done"
   ]
 }

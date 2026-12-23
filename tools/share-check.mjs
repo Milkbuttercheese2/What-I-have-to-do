@@ -35,10 +35,10 @@ const INIT = `(()=>{
   const store={items:[],phonebook:[{id:901,who:'김서준 주무관',org:'시설과',phone:'02-000-0000',email:''}],fields:null,presets:[],idKinds:['공고번호','계약번호'],
     settings:{alarmOn:false,boardMode:'time',captureDraft:'',theme:'light'},recurDefs:[]};
   window.__saved=[]; const noop=async()=>{};
-  window.__TAURI__={core:{invoke:async(c,a)=>{
+  window.__TAURI__={core:{invoke:async(c,a,o)=>{
       if(c==='load_all')return store;
       if(c==='save_all'){window.__saveAll=(window.__saveAll||0)+1;store.items=(a&&a.items)||store.items;return null;}
-      if(c==='save_binary_file'){window.__savedAt=performance.now();window.__saved.push({name:a.suggestedName,data:a.data});return true;}
+      if(c==='save_binary_file'){window.__savedAt=performance.now();window.__saved.push({name:decodeURIComponent(o.headers['x-file-name']),data:Array.from(a)});return true;}
       if(c==='phonebook_list')return store.phonebook;
       return null;}},
     app:{getVersion:async()=>'0.0.0'},

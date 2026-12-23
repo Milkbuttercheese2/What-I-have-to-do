@@ -11,7 +11,7 @@ import {setupEnv} from '../helpers/env.js';
 mock.timers.enable({apis:['setTimeout','setInterval']});
 const env = setupEnv();
 const {S, newId} = await import('../../src/state.js');
-const {initToast, appConfirm} = await import('../../src/dom-utils.js');
+const {initToast, appConfirm, appAlert} = await import('../../src/dom-utils.js');
 const {initRender} = await import('../../src/render.js');
 const {initForm, openForm, closeForm} = await import('../../src/form.js');
 const {initPhonebook} = await import('../../src/phonebook.js');
@@ -163,3 +163,54 @@ test('확인 창의 기본 동작·알림창 [확인]은 녹색, 취소는 흰�
   for(const id of ['settingsClose','presetClose','recurClose','relClose','bookDone','pbs-cancel','pb-cancel'])
     assert.equal(ready(id), false, `${id}: 닫기·취소는 흰색`);
 });
+
+/* 2026-12-22: 확인 창이 떠 있는데 다른 알림이 뜨면 앞 창의 답(Promise)이 영영 오지 않아, 그것을 기다리던 일(낡은 화면 저장 거절 뒤 다시 읽기 등)이 멈췄다 */
+test('확인 창 위로 알림이 또 오면 차례로 보여 주고, 앞의 답을 잃지 않는다', async () => {
+  await fresh();
+  delete env.window.__WMHH_TEST_DIALOGS__;
+  try{
+    let a='대기', b=false;
+    appConfirm('첫째').then(v=>{ a=v; }); appAlert('둘째').then(()=>{ b=true; });
+    await env.flush();
+    assert.equal($('dlg-msg').textContent, '첫째');
+    click($('dlg-ok')); await env.flush();
+    assert.equal(a, true, '첫째 답');
+    mock.timers.tick(1); mock.timers.tick(300);
+    assert.ok($('appDialog').classList.contains('on')); assert.equal($('dlg-msg').textContent, '둘째');
+    assert.equal(b, false);
+    click($('dlg-ok')); await env.flush();
+    assert.equal(b, true); assert.ok(!$('appDialog').classList.contains('on'));
+  } finally { env.window.__WMHH_TEST_DIALOGS__ = true; }
+});
+
+/* 줄에 있다가 뜬 창은 앞 창을 닫은 손짓(더블클릭의 둘째 클릭·누르고 있는 Enter)을 답으로 받지 않는다 */
+const key = (k, o) => env.document.body.dispatchEvent(new env.window.KeyboardEvent('keydown', Object.assign({key:k, bubbles:true, cancelable:true}, o)));
+const tick = async ms => { mock.timers.tick(ms); await env.flush(); };
+async function queued(fn){
+  await fresh(); delete env.window.__WMHH_TEST_DIALOGS__;
+  try{ await fn(); } finally { env.window.__WMHH_TEST_DIALOGS__ = true; }
+}
+test('줄 선 확인 창: 앞 알림을 더블클릭해도 다음 확인의 답이 되지 않고, 잠시 뒤 클릭은 받는다', () => queued(async () => {
+  let a='대기'; appAlert('알림'); appConfirm('실행 파일을 열까요?').then(v=>{ a=v; });
+  click($('dlg-ok')); click($('dlg-ok')); await tick(1);
+  assert.equal($('dlg-msg').textContent, '실행 파일을 열까요?'); assert.ok($('appDialog').classList.contains('on'));
+  await tick(150); click($('dlg-ok')); click($('dlg-cancel')); await env.flush();
+  assert.equal(a, '대기', '뜬 직후 300ms 안의 클릭');
+  await tick(300); click($('dlg-ok')); await env.flush();
+  assert.equal(a, true);
+}));
+test('줄 선 확인 창: 누르고 있는 Enter(반복 키)는 얼마나 이어져도 답이 아니고, 새로 누른 Enter 는 답이다', () => queued(async () => {
+  let a='대기'; appAlert('알림'); appConfirm('실행 파일을 열까요?').then(v=>{ a=v; });
+  key('Enter'); for(let k=0;k<20;k++){ key('Enter', {repeat:true}); await tick(33); }
+  assert.equal(a, '대기'); assert.ok($('appDialog').classList.contains('on'));
+  key('Enter'); await env.flush(); assert.equal(a, true);
+}));
+test('줄 선 창이 뜨기 전에 새 창이 와도 온 순서대로 · 줄 없이 뜬 창은 바로 답을 받는다', () => queued(async () => {
+  const seen=[]; appAlert('1'); appAlert('2');
+  seen.push($('dlg-msg').textContent); click($('dlg-ok')); appAlert('3');      // 1 을 닫고 2 가 뜨기 전
+  for(let k=0;k<2;k++){ await tick(1); seen.push($('dlg-msg').textContent); await tick(300); click($('dlg-ok')); await env.flush(); }
+  assert.deepEqual(seen, ['1','2','3']);
+  await tick(1); assert.ok(!$('appDialog').classList.contains('on'));
+  let a='대기'; appConfirm('평소').then(v=>{ a=v; }); key('Enter', {repeat:true}); await env.flush();
+  assert.equal(a, true, '평소 창의 반응은 그대로');
+}));

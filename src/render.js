@@ -165,7 +165,23 @@ function putText(el, v){ if(el && el.textContent!==String(v)) el.textContent=v; 
    카드를 전부 다시 만들어(업무 1천 건: 그리기 200ms 넘게) 1분마다 도는 자동 다시 그리기도 같은 비용을 냈다.
    칸 안 카드 DOM 을 직접 바꾸는 곳(끌기 표시 .dragging·.merge-over·.drop-on)은 끝날 때 스스로 지운다. */
 const colHtml=new WeakMap();
-function putCol(el, html){ if(!el) return; if(colHtml.get(el)===html) return; el.innerHTML=html; colHtml.set(el, html); }
+function putCol(el, html){ if(!el) return; if(colHtml.get(el)===html) return; el.innerHTML=html; colHtml.set(el, html); restDots(el); }
+/* 화면 밖 카드의 깜빡이는 알림 점(.ad-ring)은 쉬게 한다 — 깜빡이는 점은 하나하나가 따로 합성되는 층이라, 울린 업무가 수백 건이면
+   화면에 보이지도 않는 점들 때문에 양식 열기·저장·탭 바꾸기 때마다 층을 다시 나누는 데(Layerize) 0.15초씩 들었다.
+   보이는 점은 예전과 같이 깜빡인다(다시 켤 때 박자를 시계에 맞춰 이웃 점과 어긋나지 않게). */
+const DOT_MS=1100;                       // styles.css adotpulse 의 한 박자와 같게
+const dotIo=new WeakMap();
+function restDots(col){
+  if(typeof IntersectionObserver!=='function') return;
+  const was=dotIo.get(col); if(was){ was.disconnect(); dotIo.delete(col); }
+  const dots=col.querySelectorAll('.adot.ad-ring'); if(!dots.length) return;
+  const io=new IntersectionObserver(es=>{ for(const e of es){
+    if(e.isIntersecting) e.target.style.animationDelay=`-${Math.round(performance.now()%DOT_MS)}ms`;
+    e.target.classList.toggle('rest', !e.isIntersecting);
+  } }, {rootMargin:'100px'});
+  dots.forEach(d=>{ d.classList.add('rest'); io.observe(d); });
+  dotIo.set(col, io);
+}
 export function render(){
   syncBoardVisibility();
   renderMetrics();
@@ -322,7 +338,7 @@ export function renderDone(){
     let rows='';
     if(open){
       const head=g.items.slice(0, budget);
-      rows=head.map(doneRowHtml).join(''); budget-=head.length;
+      rows=doneRowsHtml(head); budget-=head.length;
       if(head.length<g.items.length) later.push({key:g.key, items:g.items.slice(head.length)});
     }
     return `<section class="done-group${open?'':' dg-closed'}" data-group="${g.key}">
@@ -333,6 +349,14 @@ export function renderDone(){
   if(later.length) setTimeout(()=>fillDoneLater(seq, later), 0);
 }
 const DONE_SYNC_ROWS=300, DONE_CHUNK_ROWS=400;
+/* 줄을 DONE_BOX 줄씩 상자(.drow-box)에 담는다 — 상자도 화면 밖이면 건너뛴다(content-visibility, styles.css). 줄마다 따로 두면 완료 1만 건에서
+   브라우저가 스크롤·그리기 때마다 1만 줄이 보이는지 하나하나 셌다. 줄 높이가 모두 같아 상자 높이(줄 수 × 줄 높이)가 정확하고 스크롤 길이는 그대로다. */
+const DONE_BOX=100;
+function doneRowsHtml(items){
+  let h='';
+  for(let a=0;a<items.length;a+=DONE_BOX){ const part=items.slice(a, a+DONE_BOX); h+=`<div class="drow-box" style="--n:${part.length}">${part.map(doneRowHtml).join('')}</div>`; }
+  return h;
+}
 /* 다른 달을 보는 중이고 검색어가 없을 때만 그 달 것으로 거른다(오늘이 든 달 = 전체) */
 function doneMonthOnly(){
   if(dq || dcalY==null) return false;
@@ -345,7 +369,7 @@ function fillDoneLater(seq, later){
   while(n>0 && later.length){
     const t=later[0], take=t.items.splice(0, n); n-=take.length;
     const box=document.querySelector(`#col-done .done-group[data-group="${t.key}"] .dg-rows`);
-    if(box) box.insertAdjacentHTML('beforeend', take.map(doneRowHtml).join(''));
+    if(box) box.insertAdjacentHTML('beforeend', doneRowsHtml(take));
     if(!t.items.length) later.shift();
   }
   if(later.length) setTimeout(()=>fillDoneLater(seq, later), 0);

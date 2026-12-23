@@ -29,6 +29,7 @@ import {setPlaceMode} from './placement.js';
 import {initUiScale, applyUiScale, adoptDefaultScale} from './ui-scale.js';
 import {applyTheme} from './theme.js';
 import {initQuit} from './quit.js';
+import {initLinkFollow} from './linkfollow.js';
 
 reconcileCore();
 /* 콘솔 디버깅용 전역 미러 (읽기 전용 용도 — 코드는 항상 S를 본다) */
@@ -38,7 +39,7 @@ window.ID_KINDS=S.idKinds; window.SETTINGS=S.settings;
 initBackdropGuard(); initToast(); initDtDelegation(); initForm(); initPresets();
 initRender(); initCalendar(); initAlarms(); initBackup(); initCapture();
 initSettingsMenu(); initRecurBox(); initUiScale();
-initPhonebook(); initAtComplete(); initQuit(); initFileDrop(); initDocs(); initGSearch();
+initPhonebook(); initAtComplete(); initQuit(); initFileDrop(); initDocs(); initGSearch(); initLinkFollow();
 renderPresets();
 
 /* 탭 — 어떤 화면이 있는지는 여기서 알지 못한다. 각 모듈이 init*() 에서

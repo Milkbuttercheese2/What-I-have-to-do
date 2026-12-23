@@ -691,6 +691,11 @@ pub fn apply_pending_move(old_base: &Path, new_base: &Path) -> DbResult<()> {
     if old_db.exists() {
         fs::copy(&old_db, new_data.join("wmhh.sqlite"))?;
     }
+    /* 링크가 가리키는 파일의 번호 기억(linkids.rs) — 없어도 되는 것이라 실패해도 옮기기를 막지 않는다 */
+    let old_ids = crate::linkids::file_of(old_base);
+    if old_ids.exists() {
+        let _ = fs::copy(&old_ids, crate::linkids::file_of(new_base));
+    }
     let old_pending = pending_import_path(&old_db);
     if old_pending.exists() {
         fs::copy(&old_pending, pending_import_path(&new_data.join("wmhh.sqlite")))?;

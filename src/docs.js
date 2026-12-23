@@ -57,7 +57,9 @@ const fmtSize = n => n<1024 ? `${n} B` : n<1048576 ? `${(n/1024).toFixed(1)} KB`
 const fmtTime = ms => { if(!ms) return ''; const d=new Date(ms); return `${d.getFullYear()}.${d.getMonth()+1}.${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`; };
 /* 설정 저장은 표 전체를 다시 쓰므로 파일을 누를 때마다 하지 않고 잠깐 모아서 한 번(v3.8.5) */
 let settingsTimer=0;
-function saveSettings(){ window.SETTINGS=S.settings; clearTimeout(settingsTimer); settingsTimer=setTimeout(()=>STORE.saveSettings(S.settings), 800); }
+function saveSettings(){ window.SETTINGS=S.settings; clearTimeout(settingsTimer); settingsTimer=setTimeout(()=>{ settingsTimer=0; STORE.saveSettings(S.settings); }, 800); }
+/* 모아 두고 아직 보내지 않은 것이 있으면 지금 보낸다 — 종료 직전(quit.js) */
+export function flushDocSettings(){ if(!settingsTimer) return; clearTimeout(settingsTimer); settingsTimer=0; STORE.saveSettings(S.settings); }
 
 /* 설정의 폴더 목록 — v3.8.0 의 단일 docRoot 는 첫 폴더로 옮긴다(옛 열쇠 docOpen/docLast 도 0번 폴더로) */
 export function docRoots(){
@@ -605,7 +607,7 @@ function stopNativeWatch(){
 /* ── 오른쪽: 그 폴더의 업무 메모 ── */
 function noteFolder(){ return !sel ? null : {i:sel.i, rel: sel.dir ? sel.rel : parentOf(sel.rel)}; }
 /* 경로 비교용 — 대소문자·구분자·끝 슬래시 무시(Windows) */
-const norm = p => String(p||'').replace(/^\\\\\?\\(UNC\\)?/,(m,u)=>u?'\\\\':'').replace(/\\/g,'/').replace(/\/+$/,'').toLowerCase();
+export const norm = p => String(p||'').replace(/^\\\\\?\\(UNC\\)?/,(m,u)=>u?'\\\\':'').replace(/\\/g,'/').replace(/\/+$/,'').toLowerCase();
 /* 폴더의 절대 경로 후보 — 사용자가 고른 그대로(예: 매핑 드라이브 Z:)와 Rust 가 정규화한 것(UNC 일 수 있음) 둘 다 */
 function folderPaths(i, rel){
   const add=r=>r ? norm(rel ? `${r}/${rel}` : r) : null;
@@ -640,13 +642,16 @@ function basePath(i, rel){
 }
 /* 옮긴 항목(oldPaths = 정규화된 옛 절대 경로 후보)을 가리키던 파일 링크를 newBase 로 바꾼다. 바뀐 업무 목록을 돌려준다.
    폴더를 옮기면 그 안 파일 링크도 따라간다(앞부분만 바꾸고 나머지 글자는 그대로). */
-export function relinkFiles(items, oldPaths, newBase){
+export const relinkFiles = (items, oldPaths, newBase) => relinkMap(items, new Map(oldPaths.map(p=>[p, newBase])));
+/* 같은 일을 여러 경로에 한 번에 — moved: 정규화한 옛 경로 → 새 경로. 링크 자신이나 가장 가까운 위 폴더 것을 따른다(업무를 한 번만 훑는다).
+   note(업무, 옛 글자, 새 글자) 는 바꾼 링크마다 불린다 */
+export function relinkMap(items, moved, note){
   const changed=[];
   for(const it of items||[]){
     let hit=false;
     const files=(it.files||[]).map(f=>{
       const raw=String(f).replace(/^\\\\\?\\/,''), n=norm(raw);
-      for(const c of oldPaths) if(n===c || n.startsWith(c+'/')){ hit=true; return newBase+raw.slice(c.length); }
+      for(let c=n; c; c=c.slice(0, Math.max(0, c.lastIndexOf('/')))) if(moved.has(c)){ hit=true; const nf=moved.get(c)+raw.slice(c.length); if(note) note(it, f, nf); return nf; }
       return f;
     });
     if(hit){ it.files=files; changed.push(it); }
@@ -656,8 +661,9 @@ export function relinkFiles(items, oldPaths, newBase){
 /* 점검 라운드 3: 업무 링크를 고칠 때 임시저장분(쓰다 닫은 양식)과 지금 열린 양식(옆 칸 양식일 수 있다)의 링크 칸도 같이 고친다 —
    안 고치면 그 양식을 [저장]할 때 옛 경로가 되돌아와 링크가 다시 깨진다(form.js editDrafts) */
 function relinkDraftsAndForm(oldPaths, newBase){
-  editDrafts(null, d=>{ const c={...d}; return relinkFiles([c], oldPaths, newBase).length ? c : undefined; });
-  mapFormFiles(p=>{ const x={files:[p]}; return relinkFiles([x], oldPaths, newBase).length ? x.files[0] : p; });
+  const moved=new Map(oldPaths.map(p=>[p, newBase]));
+  editDrafts(null, d=>{ const c={...d}; return relinkMap([c], moved).length ? c : undefined; });
+  mapFormFiles(p=>{ const x={files:[p]}; return relinkMap([x], moved).length ? x.files[0] : p; });
 }
 /* 파일 링크 경로 → 문서 폴더 안이면 {i, rel}, 아니면 null (양식의 [문서] 단추) */
 export function docTarget(path){
@@ -677,13 +683,20 @@ export function docTarget(path){
 }
 const movedRel=(rel, from, to)=> rel===from ? to : rel.startsWith(from+'/') ? to+rel.slice(from.length) : rel;
 const movedKey=(k, i, from, to)=>{ const p=parseKey(k); return p.i===i ? nodeKey(i, movedRel(p.rel, from, to)) : k; };
+/* 밖에서 이름이 바뀐 링크를 고치는 함수(linkfollow.js 가 건다 — 여기서 import 하면 순환). 앱 안에서 바꾼 것은 사용자가 뜻한 일이라 쓰지 않는다 */
+let extRelink=null;
+export function setExtRelink(fn){ extRelink=fn; }
 /* 옮긴 뒤 정리 — 링크 고치기(저장), 트리 캐시·펼침·선택·마지막 파일 경로를 새 자리로 */
-async function applyMoved(i, from, to){
+async function applyMoved(i, from, to, ext){
   if(ed && ed.i===i) ed.rel=movedRel(ed.rel, from, to);              // 바깥에서 바꾼 경우 — 고치던 글자를 새 경로에 저장하게
   if(shown && shown.i===i) shown.rel=movedRel(shown.rel, from, to);
-  const changed=relinkFiles(S.items, folderPaths(i, from), basePath(i, to));
-  for(const it of changed) if(it.done) S.doneDirty.add(it.id);       // 종료 업무 링크도 저장에 실리게(증분 저장 규칙)
-  relinkDraftsAndForm(folderPaths(i, from), basePath(i, to));
+  let changed=[];
+  if(ext && extRelink) extRelink(folderPaths(i, from), basePath(i, from), basePath(i, to));    // 밖에서 바꾼 것 — 고치기·저장·알림·[실행 취소]
+  else {
+    changed=relinkFiles(S.items, folderPaths(i, from), basePath(i, to));
+    for(const it of changed) if(it.done) S.doneDirty.add(it.id);     // 종료 업무 링크도 저장에 실리게(증분 저장 규칙)
+    relinkDraftsAndForm(folderPaths(i, from), basePath(i, to));
+  }
   for(const k of [...kids.keys()]){ const p=parseKey(k); if(p.i===i && (p.rel===from || p.rel.startsWith(from+'/') || p.rel===parentOf(from) || p.rel===parentOf(to))) kids.delete(k); }
   open=new Set([...open].map(k=>movedKey(k, i, from, to)));
   keepOpen();
@@ -730,7 +743,7 @@ export function onExtRenamed(p){
   return queueExt(async()=>{
     const i=Number(p&&p.root), r=roots[i];
     if(!r || !r.ok || norm(r.path)!==norm(p.base) || !p.from || !p.to) return;   // 폴더 목록이 그 사이 바뀌었다 — 옛 알림
-    await applyMoved(i, String(p.from), String(p.to));
+    await applyMoved(i, String(p.from), String(p.to), true);
   });
 }
 export function onExtRootMoved(p){

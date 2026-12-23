@@ -91,11 +91,15 @@ const BASE = `http://127.0.0.1:${server.address().port}`;
 const INIT = `(()=>{
   window.__perf={loadCalled:null, loadDone:null, cards:null, paint:null, saved:0, bin:null};
   const noop=async()=>{};
+  /* 진짜 Tauri 가 인자를 넘기는 비용(scripts/process-ipc-message-fn.js): 바이트 그대로면 거저, 아니면 값마다 거르개를 부르는 JSON */
+  const ipc=a=>(ArrayBuffer.isView(a)||a instanceof ArrayBuffer) ? a : JSON.stringify(a, (_k,v)=>{
+    if(v instanceof Map) return Object.fromEntries(v.entries()); if(v instanceof Uint8Array) return Array.from(v); if(v instanceof ArrayBuffer) return Array.from(new Uint8Array(v));
+    if(typeof v==='object' && v!==null && '__TAURI_TO_IPC_KEY__' in v) return v.__TAURI_TO_IPC_KEY__(); return v; });
   window.__TAURI__={core:{invoke:async(c,a)=>{
       if(c==='load_all'){ window.__perf.loadCalled=performance.now(); const r=await fetch('/__perf_data.json'); const st=await r.json(); window.__perf.loadDone=performance.now(); return st; }
-      if(c==='save_all'){ JSON.stringify(a); window.__perf.saved++; return {kind:'Saved', version:(window.__perfVer=(window.__perfVer||1)+1)}; }
-      if(c==='save_settings'||c==='save_phonebook'||c==='save_fields'||c==='save_presets'||c==='save_id_kinds'){ JSON.stringify(a); return null; }
-      if(c==='save_binary_file'){ JSON.stringify(a); window.__perf.bin=performance.now(); return true; }
+      if(c==='save_all'){ ipc(a); window.__perf.saved++; return {kind:'Saved', version:(window.__perfVer=(window.__perfVer||1)+1)}; }
+      if(c==='save_settings'||c==='save_phonebook'||c==='save_fields'||c==='save_presets'||c==='save_id_kinds'){ ipc(a); return null; }
+      if(c==='save_binary_file'){ ipc(a); window.__perf.binLen=(ArrayBuffer.isView(a)?a:a.data).length; window.__perf.bin=performance.now(); return true; }
       if(c==='phonebook_list') return [];
       return null;}},
     app:{getVersion:async()=>'0.0.0'},
